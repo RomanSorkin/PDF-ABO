@@ -6,6 +6,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join, extname, dirname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { handleMcp } from './mcp.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PUBLIC = join(__dirname, 'public');
@@ -51,30 +52,43 @@ const TYPES = {
 const JSONT = TYPES['.json'];
 const send = (res, code, type, body) => { res.writeHead(code, { 'content-type': type }); res.end(body); };
 
-// Proxy a Zásilkovna endpoint. Only whitelisted params are forwarded; key and
-// password are injected server-side. The full URL (with secrets) is never logged.
-async function proxyZasilkovna(subpath, allowed, url, res) {
-  if (!zasConfigured())
-    return send(res, 503, JSONT, JSON.stringify({ error: 'Zásilkovna API není nakonfigurováno (chybí ZASILKOVNA_KEY / ZASILKOVNA_PASSWORD).' }));
-  const acct = zasAccount(url.searchParams.get('account'));   // 'account' se NEposílá do Zásilkovny (není v allowed)
+// One call to the Zásilkovna API. Key and password are injected here; the full
+// URL (with secrets) is never logged or returned. Shared by the HTTP proxy and MCP.
+async function zasRequest(subpath, params, accountId) {
+  const acct = zasAccount(accountId);
   const target = new URL(ZAS_BASE + subpath);
   target.searchParams.set('key', acct.key);
   target.searchParams.set('password', acct.pw);
-  for (const p of allowed) {
-    const v = url.searchParams.get(p);
+  for (const [p, v] of Object.entries(params || {})) {
     if (v != null && v !== '') target.searchParams.set(p, v);
   }
+  const upstream = await fetch(target, { headers: { Accept: '*/*' } });
+  const buf = Buffer.from(await upstream.arrayBuffer());
+  return { status: upstream.status, contentType: upstream.headers.get('content-type') || 'text/plain; charset=utf-8', buf };
+}
+
+// Proxy a Zásilkovna endpoint. Only whitelisted params are forwarded.
+async function proxyZasilkovna(subpath, allowed, url, res) {
+  if (!zasConfigured())
+    return send(res, 503, JSONT, JSON.stringify({ error: 'Zásilkovna API není nakonfigurováno (chybí ZASILKOVNA_KEY / ZASILKOVNA_PASSWORD).' }));
+  const params = {};   // 'account' se NEposílá do Zásilkovny (není v allowed)
+  for (const p of allowed) params[p] = url.searchParams.get(p);
   try {
-    const upstream = await fetch(target, { headers: { Accept: '*/*' } });
-    const buf = Buffer.from(await upstream.arrayBuffer());
-    const ct = upstream.headers.get('content-type') || 'text/plain; charset=utf-8';
-    res.writeHead(upstream.status, { 'content-type': ct, 'cache-control': 'no-store' });
-    res.end(buf);
+    const r = await zasRequest(subpath, params, url.searchParams.get('account'));
+    res.writeHead(r.status, { 'content-type': r.contentType, 'cache-control': 'no-store' });
+    res.end(r.buf);
   } catch {
     // Deliberately do not include the target URL in the message/log.
     send(res, 502, JSONT, JSON.stringify({ error: 'Volání Zásilkovny selhalo.' }));
   }
 }
+
+// Rozhraní pro MCP konektor (mcp.js) — bez přístupu ke klíčům.
+const ZAS_FOR_MCP = {
+  configured: zasConfigured,
+  accounts: () => ZAS_ACCOUNTS.map(a => ({ id: a.id, label: a.label })),
+  request: (subpath, params, accountId) => zasRequest(subpath, params, accountId),
+};
 
 // ---- Minimal MCP (Streamable HTTP) client: initialize -> initialized -> tools/call ----
 // Handles both application/json and text/event-stream responses. No dependencies.
@@ -146,6 +160,9 @@ const server = http.createServer(async (req, res) => {
   const path = url.pathname;
 
   if (path === '/healthz') return send(res, 200, JSONT, '{"ok":true}');
+
+  // MCP konektor pro Claude: POST /mcp/<MCP_SECRET>
+  if (await handleMcp(req, res, path, ZAS_FOR_MCP)) return;
 
   // ARES: obohacení dodavatele podle IČO (veřejný registr MFČR, bez klíče). Server proxy — ARES nemá CORS.
   if (path.startsWith('/api/ares/')) {

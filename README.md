@@ -26,6 +26,7 @@ abo-gpc-viewer/
 │   ├── parovani.html # párování pohybů z GPC s vydanými doklady (XML)
 │   └── faktury.html  # faktury Zásilkovny přes server-side proxy
 ├── server.js         # nulové závislosti, servíruje public/ + Zásilkovna proxy
+├── mcp.js            # MCP konektor pro Claude (Zásilkovna), POST /mcp/<MCP_SECRET>
 ├── package.json      # npm start -> node server.js
 ├── railway.json      # start command + healthcheck /healthz
 └── .nvmrc            # Node 18
@@ -60,6 +61,23 @@ Faktury nabídne přepínač účtu; párování zkusí Zásilkovnu přes všech
 
 Proxy endpointy (klíč/heslo se doplní na serveru, nikdy se nevrací ani neloguje):
 `/api/zasilkovna/status`, `/invoices`, `/packet`, `/packet-pohoda`, `/pdf`.
+
+### MCP konektor pro Claude (Zásilkovna)
+
+`mcp.js` vystaví stejné volání Zásilkovny jako MCP server (Streamable HTTP,
+bezstavový), takže ho jde přidat do Claude jako vlastní konektor. Klíče
+Zásilkovny zůstávají jen v Railway — konektor je nikdy nevrací.
+
+```
+MCP_SECRET = náhodný řetězec, aspoň 24 znaků (bez něj je endpoint vypnutý)
+```
+
+Adresa konektoru: `https://<aplikace>.up.railway.app/mcp/<MCP_SECRET>`
+
+Nástroje (jen čtení): `zasilkovna_accounts`, `zasilkovna_invoices` (from/to),
+`zasilkovna_packets` (rozpis zásilek k faktuře), `zasilkovna_packets_pohoda`
+(rozpis pro Pohodu), `zasilkovna_invoice_pdf` (PDF faktury). Všechny berou
+volitelný `account` (id účtu, viz `zasilkovna_accounts`).
 
 ### GoPay – automatické stažení vyúčtování z e-mailu
 
