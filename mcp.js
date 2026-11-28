@@ -6,7 +6,7 @@
 import { timingSafeEqual } from 'node:crypto';
 
 const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
-const SERVER_INFO = { name: 'varjag-zasilkovna', version: '1.0.0' };
+const SERVER_INFO = { name: 'varjag-zasilkovna', version: '1.1.0' };
 
 const ACCOUNT_PROP = {
   type: 'string',
@@ -29,6 +29,7 @@ const TOOLS = [
         account: ACCOUNT_PROP,
         from: { type: 'string', description: 'Od (YYYY-MM-DD)' },
         to: { type: 'string', description: 'Do (YYYY-MM-DD)' },
+        as_file: { type: 'boolean', description: 'Vrátit originální CSV soubor ze Zásilkovny (bajt po bajtu, k uložení) místo textu' },
       },
       required: ['from', 'to'],
       additionalProperties: false,
@@ -44,6 +45,7 @@ const TOOLS = [
         account: ACCOUNT_PROP,
         number: { type: 'string', description: 'Číslo faktury Zásilkovny (= VS vyúčtování), např. 6010491574' },
         only_cod: { type: 'boolean', description: 'Jen zásilky s dobírkou' },
+        as_file: { type: 'boolean', description: 'Vrátit originální CSV soubor ze Zásilkovny (bajt po bajtu, k uložení) místo textu' },
       },
       required: ['number'],
       additionalProperties: false,
@@ -58,6 +60,7 @@ const TOOLS = [
       properties: {
         account: ACCOUNT_PROP,
         var_symbol: { type: 'string', description: 'Variabilní symbol faktury Zásilkovny (= číslo faktury)' },
+        as_file: { type: 'boolean', description: 'Vrátit originální CSV soubor ze Zásilkovny (bajt po bajtu, k uložení) místo textu' },
       },
       required: ['var_symbol'],
       additionalProperties: false,
@@ -101,18 +104,20 @@ async function callTool(name, args, zas) {
   const acc = args.account != null ? String(args.account) : '';
   if (acc && !zas.accounts().some((a) => a.id === acc)) throw new ToolError('Neznámý účet "' + acc + '". Použij zasilkovna_accounts.');
 
-  let subpath, params, kind;
+  let subpath, params, kind, fileName = '';
   if (name === 'zasilkovna_invoices') {
     if (!isDate(args.from) || !isDate(args.to)) throw new ToolError('from/to musí být ve tvaru YYYY-MM-DD.');
     subpath = '/invoice.csv'; params = { from: args.from, to: args.to, version: '2', lang: 'cs' }; kind = 'csv';
+    fileName = 'faktury_' + args.from + '_' + args.to + '.csv';
   } else if (name === 'zasilkovna_packets') {
     if (!isNum(args.number)) throw new ToolError('number musí být číslo faktury.');
     subpath = '/invoice-packet.csv'; params = { number: String(args.number).trim(), version: '5', lang: 'cs' };
     if (args.only_cod) params.only_cod = '1';
-    kind = 'csv';
+    kind = 'csv'; fileName = 'rozpis_' + params.number + '.csv';
   } else if (name === 'zasilkovna_packets_pohoda') {
     if (!isNum(args.var_symbol)) throw new ToolError('var_symbol musí být číslo.');
     subpath = '/invoice-packet-pohoda-payU.csv'; params = { var_symbol: String(args.var_symbol).trim(), lang: 'cs' }; kind = 'csv';
+    fileName = 'pohoda_' + params.var_symbol + '.csv';
   } else if (name === 'zasilkovna_invoice_pdf') {
     if (!isNum(args.number)) throw new ToolError('number musí být číslo faktury.');
     subpath = '/invoice.pdf'; params = { number: String(args.number).trim() }; kind = 'pdf';
@@ -133,6 +138,12 @@ async function callTool(name, args, zas) {
     return [
       { type: 'text', text: 'Faktura Zásilkovny ' + number + ' (PDF, ' + r.buf.length + ' B).' },
       { type: 'resource', resource: { uri: 'zasilkovna://invoice/' + number + '.pdf', mimeType: 'application/pdf', blob: r.buf.toString('base64') } },
+    ];
+  }
+  if (args.as_file) {
+    return [
+      { type: 'text', text: 'Soubor ' + fileName + ' (originál ze Zásilkovny, ' + r.buf.length + ' B).' },
+      { type: 'resource', resource: { uri: 'zasilkovna://file/' + fileName, mimeType: 'text/csv', blob: r.buf.toString('base64') } },
     ];
   }
   return [{ type: 'text', text: decodeText(r.buf) }];
